@@ -145,6 +145,15 @@ fn is_disallowed_webhook_host(host: &url::Host<&str>) -> bool {
         url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
         url::Host::Ipv4(ip) => is_disallowed_ipv4(*ip),
         url::Host::Ipv6(ip) => {
+            // Checked ahead of the IPv4-compatible branch below: `::` and
+            // `::1` both have their top 96 bits zero too, so without this
+            // they'd be read as compatible-form `0.0.0.0`/`0.0.0.1` instead
+            // -- and `0.0.0.1` is not itself a disallowed IPv4 address,
+            // which would let the IPv6 loopback address slip through.
+            if ip.is_loopback() || ip.is_unspecified() {
+                return true;
+            }
+
             // An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) names exactly
             // the IPv4 address it embeds, so it has to clear the same bar
             // -- otherwise `::ffff:169.254.169.254` walks straight past
@@ -153,10 +162,20 @@ fn is_disallowed_webhook_host(host: &url::Host<&str>) -> bool {
                 return is_disallowed_ipv4(mapped);
             }
 
+            // The older, deprecated IPv4-compatible form (`::a.b.c.d`, with
+            // the top 96 bits zero rather than the mapped form's
+            // `0000:ffff` marker) embeds an IPv4 address just as directly,
+            // and `url`/`std` still parse it -- so `::10.0.0.1` would
+            // otherwise walk straight past the 10.0.0.0/8 check below under
+            // the same cover.
+            if let [0, 0, 0, 0, 0, 0] = ip.segments()[..6] {
+                let octets = ip.octets();
+                let compatible = std::net::Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+                return is_disallowed_ipv4(compatible);
+            }
+
             let first = ip.segments()[0];
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || (first & 0xfe00) == 0xfc00 // fc00::/7, unique local
+            (first & 0xfe00) == 0xfc00 // fc00::/7, unique local
                 || (first & 0xffc0) == 0xfe80 // fe80::/10, link-local
         }
     }
@@ -378,6 +397,35 @@ mod tests {
     #[test]
     fn webhook_accepts_an_ipv4_mapped_ipv6_address_outside_any_disallowed_range() {
         assert!(RecipientAddress::WebhookUrl("http://[::ffff:8.8.8.8]/hook".into()).validate().is_ok());
+    }
+
+    #[test]
+    fn webhook_rejects_ipv4_compatible_ipv6_addresses_in_the_same_disallowed_ranges() {
+        // The deprecated IPv4-compatible form (top 96 bits zero, no
+        // `ffff` marker) embeds an IPv4 address just as directly as the
+        // mapped form above, and still parses as a valid IPv6 literal.
+        for url in [
+            "http://[::127.0.0.1]/hook",
+            "http://[::169.254.169.254]/latest/meta-data/",
+            "http://[::10.0.0.1]/hook",
+            "http://[::192.168.1.1]/hook",
+        ] {
+            assert!(RecipientAddress::WebhookUrl(url.into()).validate().is_err(), "accepted {url}");
+        }
+    }
+
+    #[test]
+    fn webhook_accepts_an_ipv4_compatible_ipv6_address_outside_any_disallowed_range() {
+        assert!(RecipientAddress::WebhookUrl("http://[::8.8.8.8]/hook".into()).validate().is_ok());
+    }
+
+    #[test]
+    fn webhook_still_rejects_ipv6_unspecified_and_loopback() {
+        // Both have their top 96 bits zero too, which the IPv4-compatible
+        // check above also looks for -- this pins down that the loopback
+        // and unspecified checks still run first and aren't shadowed by it.
+        assert!(RecipientAddress::WebhookUrl("http://[::]/hook".into()).validate().is_err());
+        assert!(RecipientAddress::WebhookUrl("http://[::1]/hook".into()).validate().is_err());
     }
 
     #[test]
