@@ -174,6 +174,22 @@ fn is_disallowed_webhook_host(host: &url::Host<&str>) -> bool {
                 return is_disallowed_ipv4(compatible);
             }
 
+            // The NAT64 well-known prefix (`64:ff9b::/96`, RFC 6052) is a
+            // third way an IPv6 literal embeds an IPv4 address directly in
+            // its low 32 bits, used by real NAT64 deployments to let an
+            // IPv6-only client reach the IPv4 internet -- and, just like
+            // the mapped and compatible forms above, still parses as an
+            // ordinary IPv6 literal with nothing to mark it as such besides
+            // this exact prefix. `64:ff9b::a9fe:a9fe` names
+            // 169.254.169.254 as surely as the other two forms do, and
+            // without this check it would walk straight past every
+            // IPv4-range check above under the same cover.
+            if let [0x0064, 0xff9b, 0, 0, 0, 0] = ip.segments()[..6] {
+                let octets = ip.octets();
+                let embedded = std::net::Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+                return is_disallowed_ipv4(embedded);
+            }
+
             let first = ip.segments()[0];
             (first & 0xfe00) == 0xfc00 // fc00::/7, unique local
                 || (first & 0xffc0) == 0xfe80 // fe80::/10, link-local
@@ -417,6 +433,27 @@ mod tests {
     #[test]
     fn webhook_accepts_an_ipv4_compatible_ipv6_address_outside_any_disallowed_range() {
         assert!(RecipientAddress::WebhookUrl("http://[::8.8.8.8]/hook".into()).validate().is_ok());
+    }
+
+    #[test]
+    fn webhook_rejects_nat64_addresses_embedding_a_disallowed_ipv4_address() {
+        // The RFC 6052 NAT64 well-known prefix (64:ff9b::/96) embeds an
+        // IPv4 address in the low 32 bits, a third form alongside the
+        // mapped and compatible ones above.
+        for url in [
+            "http://[64:ff9b::7f00:1]/hook",                 // 127.0.0.1
+            "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/", // 169.254.169.254
+            "http://[64:ff9b::a00:1]/hook",                  // 10.0.0.1
+            "http://[64:ff9b::c0a8:101]/hook",               // 192.168.1.1
+        ] {
+            assert!(RecipientAddress::WebhookUrl(url.into()).validate().is_err(), "accepted {url}");
+        }
+    }
+
+    #[test]
+    fn webhook_accepts_a_nat64_address_outside_any_disallowed_range() {
+        // 8.8.8.8, embedded the same way.
+        assert!(RecipientAddress::WebhookUrl("http://[64:ff9b::808:808]/hook".into()).validate().is_ok());
     }
 
     #[test]
