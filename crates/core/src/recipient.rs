@@ -201,6 +201,12 @@ fn is_disallowed_ipv4(ip: std::net::Ipv4Addr) -> bool {
     let [a, b, _, _] = ip.octets();
     ip.is_loopback()
         || ip.is_unspecified()
+        // The rest of 0.0.0.0/8 ("this network"), not just the all-zero
+        // address `is_unspecified` already catches: it's unassigned IANA
+        // space, and on Linux the kernel routes the whole block to the
+        // loopback interface the same way it does 0.0.0.0 itself, so
+        // `0.0.0.1/hook` reaches the same place `127.0.0.1/hook` does.
+        || a == 0
         || a == 10
         || (a == 172 && (16..=31).contains(&b))
         || (a == 192 && b == 168)
@@ -391,6 +397,9 @@ mod tests {
             "http://100.64.0.1/hook",
             "http://100.127.255.255/hook",
             "http://0.0.0.0/hook",
+            // The rest of 0.0.0.0/8, which Linux also routes to loopback.
+            "http://0.0.0.1/hook",
+            "http://0.255.255.255/hook",
             "http://[fc00::1]/hook",
             "http://[fe80::1]/hook",
         ] {
