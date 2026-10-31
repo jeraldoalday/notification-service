@@ -190,6 +190,25 @@ fn is_disallowed_webhook_host(host: &url::Host<&str>) -> bool {
                 return is_disallowed_ipv4(embedded);
             }
 
+            // The 6to4 anycast prefix (`2002::/16`, RFC 3056) embeds an
+            // IPv4 address in the 32 bits right after the prefix -- a
+            // fourth way an IPv6 literal names an IPv4 address directly,
+            // used by 6to4 relays to let an IPv6-only host reach the IPv4
+            // internet. `2002:a9fe:a9fe::` names 169.254.169.254 exactly as
+            // surely as the NAT64 and mapped/compatible forms above, and
+            // without this check it would walk straight past every
+            // IPv4-range check above under the same cover.
+            if ip.segments()[0] == 0x2002 {
+                let [_, b, c, ..] = ip.segments();
+                let embedded = std::net::Ipv4Addr::new(
+                    (b >> 8) as u8,
+                    (b & 0xff) as u8,
+                    (c >> 8) as u8,
+                    (c & 0xff) as u8,
+                );
+                return is_disallowed_ipv4(embedded);
+            }
+
             let first = ip.segments()[0];
             (first & 0xfe00) == 0xfc00 // fc00::/7, unique local
                 || (first & 0xffc0) == 0xfe80 // fe80::/10, link-local
@@ -463,6 +482,27 @@ mod tests {
     fn webhook_accepts_a_nat64_address_outside_any_disallowed_range() {
         // 8.8.8.8, embedded the same way.
         assert!(RecipientAddress::WebhookUrl("http://[64:ff9b::808:808]/hook".into()).validate().is_ok());
+    }
+
+    #[test]
+    fn webhook_rejects_6to4_addresses_embedding_a_disallowed_ipv4_address() {
+        // The RFC 3056 6to4 prefix (2002::/16) embeds an IPv4 address in
+        // the 32 bits right after the prefix, a fourth form alongside the
+        // mapped, compatible, and NAT64 ones above.
+        for url in [
+            "http://[2002:7f00:1::]/hook",                 // 127.0.0.1
+            "http://[2002:a9fe:a9fe::]/latest/meta-data/", // 169.254.169.254
+            "http://[2002:a00:1::]/hook",                  // 10.0.0.1
+            "http://[2002:c0a8:101::]/hook",               // 192.168.1.1
+        ] {
+            assert!(RecipientAddress::WebhookUrl(url.into()).validate().is_err(), "accepted {url}");
+        }
+    }
+
+    #[test]
+    fn webhook_accepts_a_6to4_address_outside_any_disallowed_range() {
+        // 8.8.8.8, embedded the same way.
+        assert!(RecipientAddress::WebhookUrl("http://[2002:808:808::]/hook".into()).validate().is_ok());
     }
 
     #[test]
