@@ -17,7 +17,7 @@ pub use idempotency::{IdempotencyKey, MAX_IDEMPOTENCY_KEY_LEN};
 pub use notification::{Notification, NotificationBuilder, MAX_ATTEMPTS_CEILING};
 pub use preference::{Preference, PreferenceSet, PreferenceSetting, ANY_CHANNEL_KEY};
 pub use priority::Priority;
-pub use recipient::{Recipient, RecipientAddress};
+pub use recipient::{is_disallowed_webhook_ip, Recipient, RecipientAddress};
 pub use status::DeliveryStatus;
 pub use suppression::{Suppression, SuppressionReason};
 pub use topic::{Topic, MAX_TOPIC_LEN};

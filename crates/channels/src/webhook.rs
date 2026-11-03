@@ -1,7 +1,9 @@
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ns_core::{Notification, RecipientAddress};
+use ns_core::{is_disallowed_webhook_ip, Notification, RecipientAddress};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -16,6 +18,38 @@ use crate::error::{ChannelError, ChannelResult};
 /// never failing, and so never tripping the circuit breaker either, since
 /// there is no attempt for it to count as a failure.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Re-checks every address a webhook host resolves to against the same
+/// disallowed ranges `RecipientAddress::validate` checks a literal address
+/// against.
+///
+/// Registration only ever sees the host as written, and most webhook hosts
+/// are domain names, not literals -- `RecipientAddress::validate` lets any
+/// domain but `localhost` through unchecked. A domain that resolves to a
+/// public address today can resolve to `169.254.169.254` on the next
+/// lookup with nothing about the stored URL changing, so the address a
+/// request would actually reach has to be checked again right before it is
+/// used, not just once at registration.
+#[derive(Clone, Default)]
+struct SafeResolver;
+
+impl Resolve for SafeResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            // Port 0 here is what reqwest itself passes a default resolver:
+            // the URL's own port (or the scheme's) replaces it afterwards.
+            let resolved = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let allowed: Vec<SocketAddr> =
+                resolved.filter(|addr| !is_disallowed_webhook_ip(addr.ip())).collect();
+
+            if allowed.is_empty() {
+                return Err("webhook host resolved to no address allowed for delivery".into());
+            }
+
+            Ok(Box::new(allowed.into_iter()) as Addrs)
+        })
+    }
+}
 
 /// Delivers by POSTing a JSON payload describing the notification to the
 /// recipient's webhook URL. Any non-2xx response is treated as a
@@ -34,6 +68,7 @@ impl Default for WebhookChannel {
     fn default() -> Self {
         let client = reqwest::Client::builder()
             .timeout(DEFAULT_TIMEOUT)
+            .dns_resolver(SafeResolver)
             .build()
             .expect("the default client configuration is always valid");
         Self::new(client)
@@ -82,6 +117,7 @@ impl NotificationChannel for WebhookChannel {
 mod tests {
     use super::*;
     use ns_core::ChannelKind;
+    use std::str::FromStr;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -152,5 +188,27 @@ mod tests {
 
         let err = channel.send(&sample_notification(), &address).await.unwrap_err();
         assert!(matches!(err, ChannelError::AddressMismatch));
+    }
+
+    /// `name.as_str()` being a numeric address, rather than one that needs an
+    /// actual lookup, is what keeps this test hermetic -- `getaddrinfo`
+    /// resolves a dotted-decimal string without touching the network, so
+    /// this exercises the same filtering a real domain's resolved addresses
+    /// would go through without depending on DNS being reachable in CI.
+    #[tokio::test]
+    async fn safe_resolver_rejects_a_host_that_resolves_only_to_disallowed_addresses() {
+        let name = Name::from_str("169.254.169.254").unwrap();
+
+        let result = SafeResolver.resolve(name).await;
+        let Err(err) = result else { panic!("expected a disallowed address to be refused") };
+        assert!(err.to_string().contains("no address allowed"));
+    }
+
+    #[tokio::test]
+    async fn safe_resolver_allows_a_host_that_resolves_to_a_public_address() {
+        let name = Name::from_str("8.8.8.8").unwrap();
+
+        let addrs: Vec<SocketAddr> = SafeResolver.resolve(name).await.unwrap().collect();
+        assert_eq!(addrs, vec![SocketAddr::from(([8, 8, 8, 8], 0))]);
     }
 }

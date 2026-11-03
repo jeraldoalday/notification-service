@@ -144,76 +144,86 @@ fn is_disallowed_webhook_host(host: &url::Host<&str>) -> bool {
         // `Ipv6Addr` the `Host` enum carries sidesteps that entirely.
         url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
         url::Host::Ipv4(ip) => is_disallowed_ipv4(*ip),
-        url::Host::Ipv6(ip) => {
-            // Checked ahead of the IPv4-compatible branch below: `::` and
-            // `::1` both have their top 96 bits zero too, so without this
-            // they'd be read as compatible-form `0.0.0.0`/`0.0.0.1` instead
-            // -- and `0.0.0.1` is not itself a disallowed IPv4 address,
-            // which would let the IPv6 loopback address slip through.
-            if ip.is_loopback() || ip.is_unspecified() {
-                return true;
-            }
-
-            // An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) names exactly
-            // the IPv4 address it embeds, so it has to clear the same bar
-            // -- otherwise `::ffff:169.254.169.254` walks straight past
-            // every check below under cover of being "an IPv6 address".
-            if let Some(mapped) = ip.to_ipv4_mapped() {
-                return is_disallowed_ipv4(mapped);
-            }
-
-            // The older, deprecated IPv4-compatible form (`::a.b.c.d`, with
-            // the top 96 bits zero rather than the mapped form's
-            // `0000:ffff` marker) embeds an IPv4 address just as directly,
-            // and `url`/`std` still parse it -- so `::10.0.0.1` would
-            // otherwise walk straight past the 10.0.0.0/8 check below under
-            // the same cover.
-            if let [0, 0, 0, 0, 0, 0] = ip.segments()[..6] {
-                let octets = ip.octets();
-                let compatible = std::net::Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
-                return is_disallowed_ipv4(compatible);
-            }
-
-            // The NAT64 well-known prefix (`64:ff9b::/96`, RFC 6052) is a
-            // third way an IPv6 literal embeds an IPv4 address directly in
-            // its low 32 bits, used by real NAT64 deployments to let an
-            // IPv6-only client reach the IPv4 internet -- and, just like
-            // the mapped and compatible forms above, still parses as an
-            // ordinary IPv6 literal with nothing to mark it as such besides
-            // this exact prefix. `64:ff9b::a9fe:a9fe` names
-            // 169.254.169.254 as surely as the other two forms do, and
-            // without this check it would walk straight past every
-            // IPv4-range check above under the same cover.
-            if let [0x0064, 0xff9b, 0, 0, 0, 0] = ip.segments()[..6] {
-                let octets = ip.octets();
-                let embedded = std::net::Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
-                return is_disallowed_ipv4(embedded);
-            }
-
-            // The 6to4 anycast prefix (`2002::/16`, RFC 3056) embeds an
-            // IPv4 address in the 32 bits right after the prefix -- a
-            // fourth way an IPv6 literal names an IPv4 address directly,
-            // used by 6to4 relays to let an IPv6-only host reach the IPv4
-            // internet. `2002:a9fe:a9fe::` names 169.254.169.254 exactly as
-            // surely as the NAT64 and mapped/compatible forms above, and
-            // without this check it would walk straight past every
-            // IPv4-range check above under the same cover.
-            if ip.segments()[0] == 0x2002 {
-                let [_, b, c, ..] = ip.segments();
-                let embedded = std::net::Ipv4Addr::new(
-                    (b >> 8) as u8,
-                    (b & 0xff) as u8,
-                    (c >> 8) as u8,
-                    (c & 0xff) as u8,
-                );
-                return is_disallowed_ipv4(embedded);
-            }
-
-            let first = ip.segments()[0];
-            (first & 0xfe00) == 0xfc00 // fc00::/7, unique local
-                || (first & 0xffc0) == 0xfe80 // fe80::/10, link-local
-        }
+        url::Host::Ipv6(ip) => is_disallowed_ipv6(*ip),
     }
+}
+
+/// Whether `ip` is one a webhook must never be allowed to reach, regardless
+/// of whether it came from a literal address in the registered URL or from
+/// resolving a domain name at send time -- a domain is only as safe as
+/// whatever it resolves to right now, and nothing stops it resolving to this
+/// tomorrow even if it didn't today.
+pub fn is_disallowed_webhook_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => is_disallowed_ipv4(ip),
+        std::net::IpAddr::V6(ip) => is_disallowed_ipv6(ip),
+    }
+}
+
+fn is_disallowed_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    // Checked ahead of the IPv4-compatible branch below: `::` and
+    // `::1` both have their top 96 bits zero too, so without this
+    // they'd be read as compatible-form `0.0.0.0`/`0.0.0.1` instead
+    // -- and `0.0.0.1` is not itself a disallowed IPv4 address,
+    // which would let the IPv6 loopback address slip through.
+    if ip.is_loopback() || ip.is_unspecified() {
+        return true;
+    }
+
+    // An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) names exactly
+    // the IPv4 address it embeds, so it has to clear the same bar
+    // -- otherwise `::ffff:169.254.169.254` walks straight past
+    // every check below under cover of being "an IPv6 address".
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return is_disallowed_ipv4(mapped);
+    }
+
+    // The older, deprecated IPv4-compatible form (`::a.b.c.d`, with
+    // the top 96 bits zero rather than the mapped form's
+    // `0000:ffff` marker) embeds an IPv4 address just as directly,
+    // and `url`/`std` still parse it -- so `::10.0.0.1` would
+    // otherwise walk straight past the 10.0.0.0/8 check below under
+    // the same cover.
+    if let [0, 0, 0, 0, 0, 0] = ip.segments()[..6] {
+        let octets = ip.octets();
+        let compatible = std::net::Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+        return is_disallowed_ipv4(compatible);
+    }
+
+    // The NAT64 well-known prefix (`64:ff9b::/96`, RFC 6052) is a
+    // third way an IPv6 literal embeds an IPv4 address directly in
+    // its low 32 bits, used by real NAT64 deployments to let an
+    // IPv6-only client reach the IPv4 internet -- and, just like
+    // the mapped and compatible forms above, still parses as an
+    // ordinary IPv6 literal with nothing to mark it as such besides
+    // this exact prefix. `64:ff9b::a9fe:a9fe` names
+    // 169.254.169.254 as surely as the other two forms do, and
+    // without this check it would walk straight past every
+    // IPv4-range check above under the same cover.
+    if let [0x0064, 0xff9b, 0, 0, 0, 0] = ip.segments()[..6] {
+        let octets = ip.octets();
+        let embedded = std::net::Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+        return is_disallowed_ipv4(embedded);
+    }
+
+    // The 6to4 anycast prefix (`2002::/16`, RFC 3056) embeds an
+    // IPv4 address in the 32 bits right after the prefix -- a
+    // fourth way an IPv6 literal names an IPv4 address directly,
+    // used by 6to4 relays to let an IPv6-only host reach the IPv4
+    // internet. `2002:a9fe:a9fe::` names 169.254.169.254 exactly as
+    // surely as the NAT64 and mapped/compatible forms above, and
+    // without this check it would walk straight past every
+    // IPv4-range check above under the same cover.
+    if ip.segments()[0] == 0x2002 {
+        let [_, b, c, ..] = ip.segments();
+        let embedded =
+            std::net::Ipv4Addr::new((b >> 8) as u8, (b & 0xff) as u8, (c >> 8) as u8, (c & 0xff) as u8);
+        return is_disallowed_ipv4(embedded);
+    }
+
+    let first = ip.segments()[0];
+    (first & 0xfe00) == 0xfc00 // fc00::/7, unique local
+        || (first & 0xffc0) == 0xfe80 // fe80::/10, link-local
 }
 
 fn is_disallowed_ipv4(ip: std::net::Ipv4Addr) -> bool {
@@ -534,6 +544,22 @@ mod tests {
     fn webhook_accepts_an_ordinary_public_host() {
         assert!(RecipientAddress::WebhookUrl("https://example.com/hook".into()).validate().is_ok());
         assert!(RecipientAddress::WebhookUrl("https://8.8.8.8/hook".into()).validate().is_ok());
+    }
+
+    /// `is_disallowed_webhook_ip` is the same decision `is_disallowed_webhook_host`
+    /// makes for a literal address, exposed so a domain's resolved address can be
+    /// checked again at send time -- a domain is only as safe as whatever it
+    /// resolves to right now.
+    #[test]
+    fn disallowed_webhook_ip_matches_the_literal_host_checks() {
+        use std::net::IpAddr;
+
+        assert!(is_disallowed_webhook_ip("127.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(is_disallowed_webhook_ip("169.254.169.254".parse::<IpAddr>().unwrap()));
+        assert!(is_disallowed_webhook_ip("::1".parse::<IpAddr>().unwrap()));
+        assert!(is_disallowed_webhook_ip("::ffff:169.254.169.254".parse::<IpAddr>().unwrap()));
+        assert!(!is_disallowed_webhook_ip("8.8.8.8".parse::<IpAddr>().unwrap()));
+        assert!(!is_disallowed_webhook_ip("2001:4860:4860::8888".parse::<IpAddr>().unwrap()));
     }
 
     #[test]
