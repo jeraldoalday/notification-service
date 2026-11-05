@@ -221,6 +221,21 @@ fn is_disallowed_ipv6(ip: std::net::Ipv6Addr) -> bool {
         return is_disallowed_ipv4(embedded);
     }
 
+    // The Teredo tunneling prefix (`2001::/32`, RFC 4380) is a fifth way
+    // an IPv6 literal embeds an IPv4 address: the low 32 bits carry a
+    // client's external IPv4 address, obfuscated by XORing every bit
+    // with one so it survives translation by any NAT in between.
+    // Undoing that -- another XOR with all-ones, i.e. a bitwise NOT --
+    // recovers the same address the 6to4 and NAT64 forms above spell
+    // out directly, so `2001::5601:5601` names 169.254.169.254 just as
+    // surely as `2002:a9fe:a9fe::` does.
+    if ip.segments()[0] == 0x2001 && ip.segments()[1] == 0 {
+        let octets = ip.octets();
+        let embedded =
+            std::net::Ipv4Addr::new(!octets[12], !octets[13], !octets[14], !octets[15]);
+        return is_disallowed_ipv4(embedded);
+    }
+
     let first = ip.segments()[0];
     (first & 0xfe00) == 0xfc00 // fc00::/7, unique local
         || (first & 0xffc0) == 0xfe80 // fe80::/10, link-local
@@ -513,6 +528,27 @@ mod tests {
     fn webhook_accepts_a_6to4_address_outside_any_disallowed_range() {
         // 8.8.8.8, embedded the same way.
         assert!(RecipientAddress::WebhookUrl("http://[2002:808:808::]/hook".into()).validate().is_ok());
+    }
+
+    #[test]
+    fn webhook_rejects_teredo_addresses_embedding_a_disallowed_ipv4_address() {
+        // The RFC 4380 Teredo prefix (2001::/32) embeds an IPv4 address in
+        // the low 32 bits, XORed with all-ones -- a fifth form alongside
+        // the mapped, compatible, NAT64, and 6to4 ones above.
+        for url in [
+            "http://[2001::80ff:fffe]/hook",                 // 127.0.0.1
+            "http://[2001::5601:5601]/latest/meta-data/",    // 169.254.169.254
+            "http://[2001::f5ff:fffe]/hook",                 // 10.0.0.1
+            "http://[2001::3f57:fefe]/hook",                 // 192.168.1.1
+        ] {
+            assert!(RecipientAddress::WebhookUrl(url.into()).validate().is_err(), "accepted {url}");
+        }
+    }
+
+    #[test]
+    fn webhook_accepts_a_teredo_address_outside_any_disallowed_range() {
+        // 8.8.8.8, embedded the same way.
+        assert!(RecipientAddress::WebhookUrl("http://[2001::f7f7:f7f7]/hook".into()).validate().is_ok());
     }
 
     #[test]
