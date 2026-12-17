@@ -81,6 +81,8 @@ pub struct ListAttemptsQuery {
 #[derive(Debug, Deserialize)]
 pub struct ListTenantAttemptsQuery {
     pub tenant_id: Option<Uuid>,
+    /// Only attempts with this outcome: `delivered`, `failed` or `skipped`.
+    pub result: Option<AttemptResult>,
     pub limit: Option<u32>,
 }
 
@@ -544,6 +546,6 @@ where
     caller.require(Scope::Read)?;
     let tenant_id = caller.tenant_for(query.tenant_id)?;
     let limit = query.limit.unwrap_or(DEFAULT_ATTEMPT_LIMIT).min(MAX_ATTEMPT_LIMIT);
-    let attempts = state.repo.list_tenant_attempts(tenant_id, limit).await?;
+    let attempts = state.repo.list_tenant_attempts(tenant_id, query.result, limit).await?;
     Ok(Json(attempts.into_iter().map(DeliveryAttemptResponse::from).collect()))
 }

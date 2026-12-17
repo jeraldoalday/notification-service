@@ -213,6 +213,23 @@ async fn the_tenant_wide_listing_spans_notifications_newest_first() {
 }
 
 #[tokio::test]
+async fn the_tenant_wide_listing_can_be_narrowed_to_one_result() {
+    let (app, _dir, storage) = test_app_without_auth().await;
+    let id = submit_notification(&app).await;
+    record(&storage, id, AttemptResult::Failed, Some("provider said no")).await;
+    record(&storage, id, AttemptResult::Delivered, None).await;
+    record(&storage, id, AttemptResult::Skipped, Some("rate limited")).await;
+
+    let response = send(&app, get(&format!("/attempts?tenant_id={TENANT}&result=failed"))).await;
+    let body: Vec<Value> = json_body(response).await;
+    assert_eq!(body.len(), 1);
+    assert_eq!(body[0]["result"], "failed");
+
+    let response = send(&app, get(&format!("/attempts?tenant_id={TENANT}&result=nonsense"))).await;
+    assert_eq!(response.status(), 400);
+}
+
+#[tokio::test]
 async fn the_tenant_wide_listing_shows_only_the_callers_tenant() {
     let (app, _dir, storage) = test_app_with_auth().await;
 

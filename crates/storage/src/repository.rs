@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ns_auth::ApiKey;
 use ns_core::{
-    DeliveryAttempt, DeliveryStatus, IdempotencyKey, Notification, Preference, PreferenceSet, Recipient,
-    RecipientAddress, Suppression, Topic,
+    AttemptResult, DeliveryAttempt, DeliveryStatus, IdempotencyKey, Notification, Preference, PreferenceSet,
+    Recipient, RecipientAddress, Suppression, Topic,
 };
 use ns_templates::Template;
 use uuid::Uuid;
@@ -181,8 +181,15 @@ pub trait DeliveryAttemptRepository: Send + Sync {
     /// A tenant's most recent attempts across all its notifications,
     /// newest-first, capped at `limit`. This is the "what is failing right
     /// now" view, which is a different question from one notification's
-    /// history.
-    async fn list_tenant_attempts(&self, tenant_id: Uuid, limit: u32) -> StorageResult<Vec<DeliveryAttempt>>;
+    /// history. `result` narrows it to one outcome, applied before the
+    /// cap so "the last 50 failures" isn't "the last 50 attempts, of which
+    /// however many happened to fail".
+    async fn list_tenant_attempts(
+        &self,
+        tenant_id: Uuid,
+        result: Option<AttemptResult>,
+        limit: u32,
+    ) -> StorageResult<Vec<DeliveryAttempt>>;
 
     /// Deletes every attempt recorded before `cutoff`, returning how many
     /// rows went. This table grows without bound otherwise: it is the only

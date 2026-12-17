@@ -60,7 +60,7 @@ database, and serves on `NS_SERVER_HOST:NS_SERVER_PORT` (default
 | GET    | `/notifications/{id}`        | Fetch a notification's current status          |
 | GET    | `/notifications/by-key/{key}` | Fetch the notification submitted under an idempotency key |
 | GET    | `/notifications/{id}/attempts` | Every delivery attempt made for it, oldest first |
-| GET    | `/attempts?tenant_id=`       | A tenant's recent attempts, newest-first       |
+| GET    | `/attempts?tenant_id=&result=` | A tenant's recent attempts, newest-first; `result` (`delivered`, `failed`, `skipped`) narrows it |
 | GET    | `/notifications?tenant_id=`  | List a tenant's notifications, newest-first    |
 | POST   | `/notifications/{id}/cancel` | Cancel a notification that hasn't started sending |
 | POST   | `/templates`                 | Create a template                              |

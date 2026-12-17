@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ns_auth::ApiKey;
 use ns_core::{
-    ChannelKind, DeliveryAttempt, DeliveryStatus, IdempotencyKey, Notification, Preference, PreferenceSet,
-    Recipient, RecipientAddress, Suppression, Topic,
+    AttemptResult, ChannelKind, DeliveryAttempt, DeliveryStatus, IdempotencyKey, Notification, Preference,
+    PreferenceSet, Recipient, RecipientAddress, Suppression, Topic,
 };
 use ns_templates::Template;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
@@ -523,14 +523,21 @@ impl DeliveryAttemptRepository for SqliteStorage {
         decode_all(rows)
     }
 
-    async fn list_tenant_attempts(&self, tenant_id: Uuid, limit: u32) -> StorageResult<Vec<DeliveryAttempt>> {
+    async fn list_tenant_attempts(
+        &self,
+        tenant_id: Uuid,
+        result: Option<AttemptResult>,
+        limit: u32,
+    ) -> StorageResult<Vec<DeliveryAttempt>> {
         let rows = sqlx::query(
             "SELECT data FROM delivery_attempts
-             WHERE tenant_id = ?
+             WHERE tenant_id = ? AND (? IS NULL OR result = ?)
              ORDER BY occurred_at DESC, id ASC
              LIMIT ?",
         )
         .bind(tenant_id.to_string())
+        .bind(result.map(|r| r.as_str()))
+        .bind(result.map(|r| r.as_str()))
         .bind(limit as i64)
         .fetch_all(&self.pool)
         .await?;
@@ -1022,9 +1029,33 @@ mod tests {
             }
         }
 
-        let listed = storage.list_tenant_attempts(tenant, 10).await.unwrap();
+        let listed = storage.list_tenant_attempts(tenant, None, 10).await.unwrap();
         assert_eq!(listed.len(), 3);
         assert_eq!(listed[0].id, newest.unwrap());
+    }
+
+    #[tokio::test]
+    async fn tenant_attempts_can_be_narrowed_to_one_result() {
+        use ns_core::AttemptResult;
+        let (storage, _dir) = test_storage().await;
+        let tenant = Uuid::new_v4();
+
+        let mut notification = sample_notification();
+        notification.tenant_id = tenant;
+        for result in [AttemptResult::Delivered, AttemptResult::Failed, AttemptResult::Failed] {
+            storage.record_attempt(&sample_attempt(&notification, result)).await.unwrap();
+        }
+
+        let failed = storage.list_tenant_attempts(tenant, Some(AttemptResult::Failed), 10).await.unwrap();
+        assert_eq!(failed.len(), 2);
+        assert!(failed.iter().all(|a| a.result == AttemptResult::Failed));
+
+        // The cap applies after the filter.
+        let capped = storage.list_tenant_attempts(tenant, Some(AttemptResult::Failed), 1).await.unwrap();
+        assert_eq!(capped.len(), 1);
+
+        let skipped = storage.list_tenant_attempts(tenant, Some(AttemptResult::Skipped), 10).await.unwrap();
+        assert!(skipped.is_empty());
     }
 
     #[tokio::test]
@@ -1034,7 +1065,7 @@ mod tests {
         let notification = sample_notification();
         storage.record_attempt(&sample_attempt(&notification, AttemptResult::Delivered)).await.unwrap();
 
-        assert!(storage.list_tenant_attempts(Uuid::new_v4(), 10).await.unwrap().is_empty());
+        assert!(storage.list_tenant_attempts(Uuid::new_v4(), None, 10).await.unwrap().is_empty());
     }
 
     #[tokio::test]
